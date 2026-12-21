@@ -8,17 +8,11 @@ on:
       - main
   workflow_dispatch:
 
-concurrency:
-  group: generate-yupptv-playlist
-  cancel-in-progress: false
-
 jobs:
   build:
     runs-on: ubuntu-latest
-
     permissions:
       contents: write
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -30,95 +24,23 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install 7zip
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y p7zip-full
-
-      - name: Extract fast.zip
-        env:
-          ZIP_PASSWORD: ${{ secrets.ZIP_PASSWORD }}
-        run: |
-          7z x fast.zip -p"$ZIP_PASSWORD" -y
-
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install urllib3
 
-      - name: Patch TLS settings in fast.py
+      - name: Run script
+        run: python fast.py
+
+      - name: Commit changes if any
         run: |
-          python - <<'EOF'
-          import pathlib, re
-          p = pathlib.Path("fast.py")
-          src = p.read_text(encoding="utf-8")
+          git config --global user.email "action@github.com"
+          git config --global user.name "GitHub Action"
+          git add -A
+          git diff --quiet && git diff --staged --quiet || git commit -m "Playlist auto-updated on $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
 
-          # 1) import ssl যোগ করি
-          if "import ssl" not in src:
-              src = "import ssl\n" + src
-
-          # 2) TLS context তৈরি করি (TLS 1.2 + SECLEVEL=1)
-          inject = (
-              "\n# --- TLS compat patch (auto) ---\n"
-              "_tls_ctx = ssl.create_default_context()\n"
-              "_tls_ctx.minimum_version = ssl.TLSVersion.TLSv1_2\n"
-              "_tls_ctx.maximum_version = ssl.TLSVersion.TLSv1_2\n"
-              "try:\n"
-              "    _tls_ctx.set_ciphers('DEFAULT:@SECLEVEL=1')\n"
-              "except Exception:\n"
-              "    pass\n"
-              "# --------------------------------\n"
-          )
-
-          # 3) urllib3.request(...) এর closing paren এর আগে ssl_context যোগ করি
-          def add_ssl_context(match):
-              body = match.group(1)
-              if "ssl_context" in body:
-                  return match.group(0)
-              # trailing whitespace/newline সরিয়ে , ssl_context=_tls_ctx যোগ
-              body = body.rstrip()
-              return "urllib3.request(" + body + ",\n    ssl_context=_tls_ctx\n)"
-
-          src = re.sub(
-              r"urllib3\.request\((.*?)\)",
-              add_ssl_context,
-              src,
-              flags=re.DOTALL,
-          )
-
-          # 4) PoolManager() থাকলে ssl_context দিই
-          src = src.replace("PoolManager()", "PoolManager(ssl_context=_tls_ctx)")
-
-          # 5) inject শুধু তখনই যখন _tls_ctx ব্যবহৃত হয়েছে
-          if "_tls_ctx" in src and "_tls_ctx =" not in src:
-              src = inject + src
-
-          p.write_text(src, encoding="utf-8")
-          print("Patched fast.py OK")
-          EOF
-
-      - name: Run fast.py
-        run: |
-          python fast.py
-
-      - name: Commit playlist only
-        run: |
-          git config user.email "action@github.com"
-          git config user.name "GitHub Action"
-
-          git add yupptvfast.m3u
-
-          if git diff --cached --quiet; then
-            echo "No playlist changes."
-          else
-            git commit -m "Playlist auto-updated on $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
-          fi
-
-      - name: Sync with latest main
-        run: |
-          git fetch origin main
-          git rebase origin/main
+      - name: Pull latest changes from remote
+        run: git pull origin main --rebase
 
       - name: Push changes
-        run: |
-          git push origin main
+        run: git push origin main
