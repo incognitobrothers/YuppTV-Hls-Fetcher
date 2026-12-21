@@ -21,14 +21,14 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6.0.2
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Set up Python
-        uses: actions/setup-python@v6.2.0
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
         with:
-          python-version: '3.x'
+          python-version: '3.11'
 
       - name: Install 7zip
         run: |
@@ -45,6 +45,46 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install urllib3
+
+      - name: Patch TLS settings in fast.py
+        run: |
+          python - <<'EOF'
+          import re, pathlib
+          p = pathlib.Path("fast.py")
+          src = p.read_text(encoding="utf-8")
+
+          # 1) Import ssl if missing
+          if "import ssl" not in src:
+              src = "import ssl\n" + src
+
+          # 2) Force TLS 1.2 + relaxed security level (helps with old servers)
+          inject = (
+              "\n# --- TLS compat patch (auto) ---\n"
+              "_tls_ctx = ssl.create_default_context()\n"
+              "_tls_ctx.minimum_version = ssl.TLSVersion.TLSv1_2\n"
+              "_tls_ctx.maximum_version = ssl.TLSVersion.TLSv1_2\n"
+              "try:\n"
+              "    _tls_ctx.set_ciphers('DEFAULT:@SECLEVEL=1')\n"
+              "except Exception:\n"
+              "    pass\n"
+              "# --------------------------------\n"
+          )
+
+          # 3) Add ssl_context to urllib3.request / PoolManager calls if not already present
+          if "ssl_context" not in src:
+              src = src.replace(
+                  "urllib3.request(",
+                  "urllib3.request(ssl_context=_tls_ctx, "
+              )
+              src = src.replace(
+                  "PoolManager()",
+                  "PoolManager(ssl_context=_tls_ctx)"
+              )
+              src = inject + src
+
+          p.write_text(src, encoding="utf-8")
+          print("Patched fast.py")
+          EOF
 
       - name: Run fast.py
         run: |
