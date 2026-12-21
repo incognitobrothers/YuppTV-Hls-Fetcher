@@ -49,15 +49,15 @@ jobs:
       - name: Patch TLS settings in fast.py
         run: |
           python - <<'EOF'
-          import re, pathlib
+          import pathlib, re
           p = pathlib.Path("fast.py")
           src = p.read_text(encoding="utf-8")
 
-          # 1) Import ssl if missing
+          # 1) import ssl যোগ করি
           if "import ssl" not in src:
               src = "import ssl\n" + src
 
-          # 2) Force TLS 1.2 + relaxed security level (helps with old servers)
+          # 2) TLS context তৈরি করি (TLS 1.2 + SECLEVEL=1)
           inject = (
               "\n# --- TLS compat patch (auto) ---\n"
               "_tls_ctx = ssl.create_default_context()\n"
@@ -70,20 +70,31 @@ jobs:
               "# --------------------------------\n"
           )
 
-          # 3) Add ssl_context to urllib3.request / PoolManager calls if not already present
-          if "ssl_context" not in src:
-              src = src.replace(
-                  "urllib3.request(",
-                  "urllib3.request(ssl_context=_tls_ctx, "
-              )
-              src = src.replace(
-                  "PoolManager()",
-                  "PoolManager(ssl_context=_tls_ctx)"
-              )
+          # 3) urllib3.request(...) এর closing paren এর আগে ssl_context যোগ করি
+          def add_ssl_context(match):
+              body = match.group(1)
+              if "ssl_context" in body:
+                  return match.group(0)
+              # trailing whitespace/newline সরিয়ে , ssl_context=_tls_ctx যোগ
+              body = body.rstrip()
+              return "urllib3.request(" + body + ",\n    ssl_context=_tls_ctx\n)"
+
+          src = re.sub(
+              r"urllib3\.request\((.*?)\)",
+              add_ssl_context,
+              src,
+              flags=re.DOTALL,
+          )
+
+          # 4) PoolManager() থাকলে ssl_context দিই
+          src = src.replace("PoolManager()", "PoolManager(ssl_context=_tls_ctx)")
+
+          # 5) inject শুধু তখনই যখন _tls_ctx ব্যবহৃত হয়েছে
+          if "_tls_ctx" in src and "_tls_ctx =" not in src:
               src = inject + src
 
           p.write_text(src, encoding="utf-8")
-          print("Patched fast.py")
+          print("Patched fast.py OK")
           EOF
 
       - name: Run fast.py
